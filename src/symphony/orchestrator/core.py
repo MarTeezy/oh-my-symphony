@@ -3952,6 +3952,29 @@ class Orchestrator:
                 ),
                 dispatch_outcome="started" if started else "refused",
             )
+            if started:
+                # Milestone write-back (spec D5). Every other note heading is
+                # an exception event, so without this a clean run leaves no
+                # trace on the ticket at all. Best-effort: a tracker outage
+                # must not turn a started run into a failed cycle.
+                agent_kind = cfg.agent.kind_for_state(
+                    issue.state, _requested_agent_kind(issue)
+                )
+                try:
+                    await asyncio.to_thread(
+                        self._tracker_call_append_note,
+                        cfg,
+                        issue,
+                        "Dispatched",
+                        f"Branch `{SYMPHONY_BRANCH_PREFIX}{issue.identifier}` — "
+                        f"agent `{agent_kind}`.",
+                    )
+                except Exception as exc:
+                    log.warning(
+                        "dispatch_note_failed",
+                        identifier=issue.identifier,
+                        error=str(exc),
+                    )
 
         self._schedule_snapshot = {
             "schema_version": 1,
