@@ -79,6 +79,19 @@ class TrackerConfig:
     # Timeout used by Jira/Linear HTTP clients for each network operation.
     # File tracker ignores this field.
     network_timeout_seconds: float = 30.0
+    # tracker.kind=trello: the Trello token, paired with `api_key` (the
+    # Trello key) as query parameters on every request. Other adapters
+    # ignore this field.
+    api_token: str = ""
+    # Labels a card must carry to be dispatch-eligible, lowercased. Empty
+    # disables gating. Honoured by the Trello adapter only (see
+    # docs/spec/trello-orchestration/roadmap.md).
+    require_labels: tuple[str, ...] = ()
+    # tracker.kind=trello: the `{prefix}` in `{prefix}-{idShort}` identifiers.
+    # Explicit rather than derived from the board name — a board rename would
+    # otherwise change every identifier, and identifiers key workspace
+    # directories and git branch names.
+    identifier_prefix: str = "TRL"
 
 
 @dataclass(frozen=True)
@@ -599,6 +612,29 @@ class ContinuousImprovementConfig:
 
 
 @dataclass(frozen=True)
+class AutoPrConfig:
+    """Open a PR when a ticket enters `trigger_state`.
+
+    Mutually exclusive with `agent.auto_merge_on_done`: that path merges the
+    ticket branch into the target locally, and a PR against an already-merged
+    branch has an empty diff. `symphony doctor` rejects both being enabled.
+    """
+
+    enabled: bool = False
+    remote: str = "origin"
+    # Empty means "fall back to agent.auto_merge_target_branch", resolved in
+    # the builder so the merge target does not silently change when switching
+    # integration strategies.
+    base: str = ""
+    trigger_state: str = "Review"
+
+
+@dataclass(frozen=True)
+class GitConfig:
+    auto_pr: AutoPrConfig = field(default_factory=AutoPrConfig)
+
+
+@dataclass(frozen=True)
 class ServiceConfig:
     workflow_path: Path
     poll_interval_ms: int
@@ -635,6 +671,9 @@ class ServiceConfig:
     # Ticket artifact collection — appended after the original fields so
     # positional ServiceConfig callers keep receiving the same values.
     artifacts: ArtifactsConfig = field(default_factory=ArtifactsConfig)
+    # Host-driven pull requests on lane transition. Appended last so
+    # positional ServiceConfig callers are unaffected.
+    git: GitConfig = field(default_factory=GitConfig)
 
     def prompt_template_for_state(self, state: str) -> str:
         """Return the runtime prompt template for one tracker state."""

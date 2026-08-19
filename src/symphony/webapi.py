@@ -51,6 +51,7 @@ from .logging import get_logger
 from .skills import normalize_skill_names
 from .artifacts import ArtifactRecord, ArtifactStore
 from .stats import StatsStore, stats_store_for
+from .trackers import build_tracker_client
 from .trackers import context_manager as tracker_context_manager
 from .trackers.file import FileBoardTracker, parse_ticket_file
 from .trackers.validate import (
@@ -836,6 +837,27 @@ def _check_branch(raw: Any, *, key: str = "branch") -> str:
     if not _BRANCH_RE.match(branch):
         raise WorkflowMutationError(f"invalid branch name {branch!r}")
     return branch
+
+
+def _lookup_issue_for_pr(cfg: ServiceConfig, identifier: str) -> Issue | None:
+    """Fetch a ticket for PR title/body rendering on any tracker kind.
+
+    Lenient: a tracker outage degrades the PR title to the bare identifier
+    rather than failing the request.
+    """
+    client = build_tracker_client(cfg)
+    try:
+        return client.fetch_issue_full_by_id(identifier)
+    except Exception as exc:
+        log.warning(
+            "git_pr_ticket_lookup_failed", identifier=identifier, error=str(exc)
+        )
+        return None
+    finally:
+        try:
+            client.close()
+        except Exception:
+            pass
 
 
 def _check_title(raw: Any) -> str:
@@ -2364,16 +2386,7 @@ def _register_git_routes(
                 "branch_not_pushed",
                 f"{branch} is not on {remote} yet; push it before opening a PR",
             )
-        issue: Issue | None = None
-        if cfg.tracker.kind == "file":
-            try:
-                issue = await asyncio.to_thread(
-                    ctx.file_tracker().fetch_issue_full_by_id, identifier
-                )
-            except Exception as exc:
-                log.warning(
-                    "git_pr_ticket_lookup_failed", identifier=identifier, error=str(exc)
-                )
+        issue = await asyncio.to_thread(_lookup_issue_for_pr, cfg, identifier)
         raw_title = body.get("title")
         title = (
             _check_title(raw_title)

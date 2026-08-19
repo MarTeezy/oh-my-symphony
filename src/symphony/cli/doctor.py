@@ -48,6 +48,7 @@ from ..orchestrator.release_cycle import (
     has_release_success_terminal,
 )
 from ..trackers.file import FileBoardTracker
+from ..trackers.trello import TrelloClient
 from ..utils.git_sandbox import resolve_git_common_dir, writable_git_roots
 from ..service import ProcessRunningPredicate, port_owner_hint
 from ..workflow import (
@@ -164,7 +165,7 @@ def check_agent_cli(cfg: ServiceConfig) -> CheckResult:
         located = sys.executable
     if located is None:
         return CheckResult(name, "fail", f"{binary!r} not on $PATH (configured: {command!r})")
-    return CheckResult(name, "pass", f"{binary} → {located}")
+    return CheckResult(name, "pass", f"{binary} -> {located}")
 
 
 _PLACEHOLDER_TOKENS = ("my-org/my-repo", "my-org:my-repo")
@@ -839,7 +840,81 @@ def check_tracker(cfg: ServiceConfig) -> CheckResult:
                     f"api_key references ${env_name} but the env var is unset",
                 )
         return CheckResult("tracker.api_key", "pass", "api_key present")
+    if tracker.kind == "trello":
+        if not tracker.api_key:
+            return CheckResult(
+                "tracker.api_key",
+                "fail",
+                "trello tracker requires api_key (set $TRELLO_API_KEY)",
+            )
+        if not tracker.api_token:
+            return CheckResult(
+                "tracker.api_token",
+                "fail",
+                "trello tracker requires api_token (set $TRELLO_TOKEN)",
+            )
+        if not tracker.project_slug:
+            return CheckResult(
+                "tracker.project_slug",
+                "fail",
+                "trello tracker requires project_slug (the board shortLink)",
+            )
+        return CheckResult("tracker.api_key", "pass", "key and token present")
     return CheckResult(f"tracker.kind={tracker.kind}", "warn", "unknown tracker kind")
+
+
+def check_trello_lists(cfg: ServiceConfig) -> CheckResult:
+    """Every configured state must map to a real Trello list.
+
+    A state with no matching list makes Symphony idle forever with no error,
+    so this is a fail rather than a warning.
+    """
+    name = "tracker.lists"
+    tracker = cfg.tracker
+    if tracker.kind != "trello":
+        return CheckResult(name, "pass", f"tracker.kind={tracker.kind} (skipped)")
+    client = TrelloClient(tracker)
+    try:
+        available = {n.strip().lower() for n in client.board_list_names()}
+    except Exception as exc:
+        return CheckResult(name, "fail", f"could not read board lists: {exc}")
+    finally:
+        client.close()
+    missing = [
+        state
+        for state in (*tracker.active_states, *tracker.terminal_states)
+        if state.strip().lower() not in available
+    ]
+    if missing:
+        return CheckResult(
+            name,
+            "fail",
+            f"no Trello list matches: {', '.join(missing)}",
+        )
+    return CheckResult(name, "pass", f"{len(available)} lists resolve")
+
+
+def check_auto_pr_conflict(cfg: ServiceConfig) -> CheckResult:
+    """`git.auto_pr` and `agent.auto_merge_on_done` are mutually exclusive.
+
+    Running both merges the branch locally and then opens a PR with an empty
+    diff, so this is a fail rather than a warning.
+    """
+    name = "git.auto_pr"
+    if not cfg.git.auto_pr.enabled:
+        return CheckResult(name, "pass", "disabled")
+    if cfg.agent.auto_merge_on_done:
+        return CheckResult(
+            name,
+            "fail",
+            "git.auto_pr.enabled requires agent.auto_merge_on_done: false "
+            "(a PR needs an unmerged branch)",
+        )
+    return CheckResult(
+        name,
+        "pass",
+        f"opens against {cfg.git.auto_pr.base} at {cfg.git.auto_pr.trigger_state}",
+    )
 
 
 def check_shell() -> CheckResult:
@@ -1037,6 +1112,8 @@ def run_checks(cfg: ServiceConfig, host: str = "127.0.0.1") -> list[CheckResult]
         check_git_history_writable(cfg),
         check_agent_git_grant(cfg),
         check_tracker(cfg),
+        check_trello_lists(cfg),
+        check_auto_pr_conflict(cfg),
         check_board_reachable_from_workspace(cfg),
         check_deep_preset_merge_contract(cfg),
         check_stage_contracts(cfg),
@@ -1045,6 +1122,23 @@ def run_checks(cfg: ServiceConfig, host: str = "127.0.0.1") -> list[CheckResult]
         check_board_dependencies(cfg),
         check_workflow_registry(cfg),
     ]
+
+
+def _emit(text: str) -> None:
+    """Print a report that the console encoding may not fully support.
+
+    Windows consoles default to cp1252, where a single character outside
+    that set aborts `symphony doctor` with a UnicodeEncodeError traceback
+    and a non-zero exit — indistinguishable, to a reader, from a failed
+    check. Degrade the unrepresentable characters instead.
+    """
+    try:
+        print(text)
+        return
+    except UnicodeEncodeError:
+        pass
+    encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+    print(text.encode(encoding, errors="replace").decode(encoding, errors="replace"))
 
 
 _STATUS_ICON: dict[Status, str] = {"pass": "PASS", "warn": "WARN", "fail": "FAIL"}
@@ -1106,5 +1200,5 @@ def main(argv: list[str]) -> int:
 
     color = (not args.no_color) and sys.stdout.isatty()
     results = run_checks(cfg, host=args.host)
-    print(format_results(results, color=color))
+    _emit(format_results(results, color=color))
     return _exit_code(results)

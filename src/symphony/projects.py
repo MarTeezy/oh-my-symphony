@@ -18,7 +18,10 @@ from collections.abc import Iterator
 from typing import Any
 
 from .errors import SymphonyError
+from .logging import get_logger
 from .workflow import build_service_config, load_workflow
+
+log = get_logger()
 
 REGISTRY_VERSION = 1
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -341,6 +344,54 @@ _BUNDLE_DIRS = {
     "docs/symphony-prompts": "docs/symphony-prompts",
     "skills": "skills",
 }
+
+
+def _link_or_junction(
+    link: Path,
+    relative_target: Path,
+    absolute_target: Path,
+    *,
+    windows: bool | None = None,
+) -> bool:
+    """Link `link` -> target, falling back to a Windows directory junction.
+
+    A plain symlink needs Developer Mode or administrator rights on Windows
+    and otherwise raises `OSError` WinError 1314, which used to abort the
+    whole bootstrap. `mklink /J` needs neither privilege and behaves like a
+    real directory to every tool — the same fallback
+    `scripts/symphony-setup-worktree.sh` already uses for the board mount.
+
+    Returns whether the link now exists. A failure is not fatal: the skills
+    link is a convenience, and losing it is no reason to abandon a
+    half-populated repository.
+    """
+    if windows is None:
+        windows = os.name == "nt"
+    try:
+        link.symlink_to(relative_target, target_is_directory=True)
+        return True
+    except OSError as exc:
+        if not windows:
+            log.warning("skills_link_failed", link=str(link), error=str(exc))
+            return False
+    try:
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(absolute_target)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
+        log.warning("skills_junction_failed", link=str(link), error=str(exc))
+        return False
+    if result.returncode != 0:
+        log.warning(
+            "skills_junction_failed",
+            link=str(link),
+            error=(result.stderr or result.stdout).strip(),
+        )
+        return False
+    return True
 
 
 def _run_git(cwd: Path, *args: str) -> str:
@@ -685,8 +736,10 @@ def _bootstrap_missing(
     _ensure_directory(skills_dir, created_dirs)
     link = skills_dir / "symphony-skill"
     if link not in tracked_paths and not link.exists() and not link.is_symlink():
-        link.symlink_to(Path("../../skills/symphony-skill"), target_is_directory=True)
-        created_files.append(link)
+        if _link_or_junction(
+            link, Path("../../skills/symphony-skill"), repo / "skills/symphony-skill"
+        ):
+            created_files.append(link)
 
 
 def _workflow_resources(

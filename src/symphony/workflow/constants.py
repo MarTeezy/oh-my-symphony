@@ -11,13 +11,19 @@ from __future__ import annotations
 
 import re
 
-SUPPORTED_TRACKER_KINDS = {"linear", "file", "jira"}
+SUPPORTED_TRACKER_KINDS = {"linear", "file", "jira", "trello"}
 LINEAR_DEFAULT_ENDPOINT = "https://api.linear.app/graphql"
 LINEAR_API_KEY_ENV = "LINEAR_API_KEY"
 # Jira Cloud Basic Auth uses (account email, API token).
 # Tokens are minted at id.atlassian.com → "Manage account" → "Security".
 JIRA_API_TOKEN_ENV = "JIRA_API_TOKEN"
 JIRA_EMAIL_ENV = "JIRA_EMAIL"
+# Trello authenticates every request with a (key, token) query-parameter
+# pair: the key identifies the Power-Up, the token authorizes it against a
+# member's boards.
+TRELLO_API_KEY_ENV = "TRELLO_API_KEY"
+TRELLO_TOKEN_ENV = "TRELLO_TOKEN"
+TRELLO_DEFAULT_ENDPOINT = "https://api.trello.com"
 
 DEFAULT_ACTIVE_STATES = ("Todo", "In Progress", "Verify", "Document")
 DEFAULT_TERMINAL_STATES = (
