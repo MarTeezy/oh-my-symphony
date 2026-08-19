@@ -309,6 +309,11 @@ class TrelloClient:
                 )
         return None
 
+    def board_list_names(self) -> tuple[str, ...]:
+        """Every list name on the board — used by `symphony doctor` to prove
+        each configured state has somewhere to land."""
+        return tuple(self._lists(refresh=True).values())
+
     # ---- writes --------------------------------------------------------
 
     def update_state(self, issue: Issue, target_state: str) -> None:
