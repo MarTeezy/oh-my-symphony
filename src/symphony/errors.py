@@ -88,6 +88,22 @@ class JiraTransitionNotFound(SymphonyError):
     code = "jira_transition_not_found"
 
 
+class TrelloApiRequestError(SymphonyError):
+    code = "trello_api_request_error"
+
+
+class TrelloApiStatusError(SymphonyError):
+    code = "trello_api_status_error"
+
+
+class TrelloUnknownPayload(SymphonyError):
+    code = "trello_unknown_payload"
+
+
+class TrelloListNotFound(SymphonyError):
+    code = "trello_list_not_found"
+
+
 class MissingTrackerEmail(SymphonyError):
     code = "missing_tracker_email"
 

@@ -79,6 +79,19 @@ class TrackerConfig:
     # Timeout used by Jira/Linear HTTP clients for each network operation.
     # File tracker ignores this field.
     network_timeout_seconds: float = 30.0
+    # tracker.kind=trello: the Trello token, paired with `api_key` (the
+    # Trello key) as query parameters on every request. Other adapters
+    # ignore this field.
+    api_token: str = ""
+    # Labels a card must carry to be dispatch-eligible, lowercased. Empty
+    # disables gating. Honoured by the Trello adapter only (see
+    # docs/spec/trello-orchestration/roadmap.md).
+    require_labels: tuple[str, ...] = ()
+    # tracker.kind=trello: the `{prefix}` in `{prefix}-{idShort}` identifiers.
+    # Explicit rather than derived from the board name — a board rename would
+    # otherwise change every identifier, and identifiers key workspace
+    # directories and git branch names.
+    identifier_prefix: str = "TRL"
 
 
 @dataclass(frozen=True)

@@ -103,6 +103,9 @@ from .constants import (
     SUPPORTED_AGENT_KINDS,
     SUPPORTED_CI_MODES,
     SUPPORTED_WORKSPACE_REUSE_POLICIES,
+    TRELLO_API_KEY_ENV,
+    TRELLO_DEFAULT_ENDPOINT,
+    TRELLO_TOKEN_ENV,
 )
 from .parser import WorkflowDefinition
 
@@ -156,9 +159,12 @@ def build_service_config(workflow: WorkflowDefinition) -> ServiceConfig:
         tracker_raw = {}
 
     tracker_kind = _as_str(tracker_raw.get("kind")).strip()
-    endpoint_default = (
-        LINEAR_DEFAULT_ENDPOINT if tracker_kind == "linear" else _as_str(tracker_raw.get("endpoint"))
-    )
+    if tracker_kind == "linear":
+        endpoint_default = LINEAR_DEFAULT_ENDPOINT
+    elif tracker_kind == "trello":
+        endpoint_default = TRELLO_DEFAULT_ENDPOINT
+    else:
+        endpoint_default = _as_str(tracker_raw.get("endpoint"))
     tracker_endpoint = _as_str(tracker_raw.get("endpoint"), endpoint_default)
     raw_api_key = tracker_raw.get("api_key")
     if raw_api_key is None and tracker_kind == "linear":
@@ -166,7 +172,14 @@ def build_service_config(workflow: WorkflowDefinition) -> ServiceConfig:
         raw_api_key = "$" + LINEAR_API_KEY_ENV
     if raw_api_key is None and tracker_kind == "jira":
         raw_api_key = "$" + JIRA_API_TOKEN_ENV
+    if raw_api_key is None and tracker_kind == "trello":
+        raw_api_key = "$" + TRELLO_API_KEY_ENV
     tracker_api_key = _as_str(resolve_var_indirection(raw_api_key))
+
+    raw_api_token = tracker_raw.get("api_token")
+    if raw_api_token is None and tracker_kind == "trello":
+        raw_api_token = "$" + TRELLO_TOKEN_ENV
+    tracker_api_token = _as_str(resolve_var_indirection(raw_api_token))
 
     raw_email = tracker_raw.get("email")
     if raw_email is None and tracker_kind == "jira":
@@ -224,6 +237,20 @@ def build_service_config(workflow: WorkflowDefinition) -> ServiceConfig:
         else "Archive"
     )
 
+    identifier_prefix_raw = tracker_raw.get("identifier_prefix")
+    identifier_prefix = (
+        identifier_prefix_raw.strip()
+        if isinstance(identifier_prefix_raw, str) and identifier_prefix_raw.strip()
+        else "TRL"
+    )
+    # Lowercased here so every downstream comparison against
+    # `Issue.labels` (already lowercased by `normalize_labels`) matches.
+    require_labels = tuple(
+        label.strip().lower()
+        for label in _as_str_list(tracker_raw.get("require_labels"), ())
+        if label.strip()
+    )
+
     tracker = TrackerConfig(
         kind=tracker_kind,
         endpoint=tracker_endpoint,
@@ -241,6 +268,9 @@ def build_service_config(workflow: WorkflowDefinition) -> ServiceConfig:
         archive_after_days=archive_after_days,
         email=tracker_email,
         network_timeout_seconds=network_timeout_seconds,
+        api_token=tracker_api_token,
+        require_labels=require_labels,
+        identifier_prefix=identifier_prefix,
     )
 
     polling_raw = cfg.get("polling") or {}
