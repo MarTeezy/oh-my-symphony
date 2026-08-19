@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Iterable
 
 import httpx
 
 from ..errors import (
     TrelloApiStatusError,
+    TrelloListNotFound,
     TrelloUnknownPayload,
 )
 from ..issue import BlockerRef, Issue, coerce_priority
@@ -238,6 +239,92 @@ class TrelloClient:
                 _normalize_card(card, lists_by_id=lists_by_id, prefix=self._prefix)
             )
         return out
+
+    def _list_id_for_state(self, state: str) -> str:
+        """Resolve a state name to a Trello list id, refreshing once on a
+        miss so a renamed or newly created list self-heals."""
+        wanted = state.strip().lower()
+        for refresh in (False, True):
+            for list_id, name in self._lists(refresh=refresh).items():
+                if name.strip().lower() == wanted:
+                    return list_id
+        raise TrelloListNotFound(
+            "no Trello list matches the target state",
+            state=state,
+            board=self._board,
+        )
+
+    def fetch_issues_by_states(self, state_names: Iterable[str]) -> list[Issue]:
+        """Cards in the named lanes, ignoring `require_labels`.
+
+        Reconciliation must observe every card in a lane; applying the
+        dispatch gate here would make un-labelled tickets look absent.
+        """
+        wanted = {s.strip().lower() for s in state_names if s}
+        if not wanted:
+            return []
+        lists_by_id = self._lists()
+        out: list[Issue] = []
+        for card in self._open_cards():
+            state = lists_by_id.get(str(card.get("idList") or ""), "")
+            if state.strip().lower() in wanted:
+                out.append(
+                    _normalize_card(
+                        card,
+                        lists_by_id=lists_by_id,
+                        prefix=self._prefix,
+                        minimal=True,
+                    )
+                )
+        return out
+
+    def fetch_issue_states_by_ids(self, ids: Iterable[str]) -> list[Issue]:
+        wanted = {str(i) for i in ids if i}
+        if not wanted:
+            return []
+        lists_by_id = self._lists()
+        out: list[Issue] = []
+        for card in self._open_cards():
+            identifier = f"{self._prefix}-{card.get('idShort')}"
+            if str(card.get("id")) in wanted or identifier in wanted:
+                out.append(
+                    _normalize_card(
+                        card,
+                        lists_by_id=lists_by_id,
+                        prefix=self._prefix,
+                        minimal=True,
+                    )
+                )
+        return out
+
+    def fetch_issue_full_by_id(self, issue_id: str) -> Issue | None:
+        if not issue_id:
+            return None
+        lists_by_id = self._lists()
+        for card in self._open_cards():
+            identifier = f"{self._prefix}-{card.get('idShort')}"
+            if str(card.get("id")) == issue_id or identifier == issue_id:
+                return _normalize_card(
+                    card, lists_by_id=lists_by_id, prefix=self._prefix
+                )
+        return None
+
+    # ---- writes --------------------------------------------------------
+
+    def update_state(self, issue: Issue, target_state: str) -> None:
+        self._request(
+            "PUT",
+            f"/1/cards/{issue.id}",
+            params={"idList": self._list_id_for_state(target_state)},
+        )
+
+    def append_note(self, issue: Issue, heading: str, body: str) -> None:
+        text = f"**{heading}**\n\n{body}" if heading else body
+        self._request(
+            "POST",
+            f"/1/cards/{issue.id}/actions/comments",
+            params={"text": text},
+        )
 
     def close(self) -> None:
         if self._owns_client:
