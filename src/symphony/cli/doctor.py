@@ -165,7 +165,7 @@ def check_agent_cli(cfg: ServiceConfig) -> CheckResult:
         located = sys.executable
     if located is None:
         return CheckResult(name, "fail", f"{binary!r} not on $PATH (configured: {command!r})")
-    return CheckResult(name, "pass", f"{binary} → {located}")
+    return CheckResult(name, "pass", f"{binary} -> {located}")
 
 
 _PLACEHOLDER_TOKENS = ("my-org/my-repo", "my-org:my-repo")
@@ -1124,6 +1124,23 @@ def run_checks(cfg: ServiceConfig, host: str = "127.0.0.1") -> list[CheckResult]
     ]
 
 
+def _emit(text: str) -> None:
+    """Print a report that the console encoding may not fully support.
+
+    Windows consoles default to cp1252, where a single character outside
+    that set aborts `symphony doctor` with a UnicodeEncodeError traceback
+    and a non-zero exit — indistinguishable, to a reader, from a failed
+    check. Degrade the unrepresentable characters instead.
+    """
+    try:
+        print(text)
+        return
+    except UnicodeEncodeError:
+        pass
+    encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+    print(text.encode(encoding, errors="replace").decode(encoding, errors="replace"))
+
+
 _STATUS_ICON: dict[Status, str] = {"pass": "PASS", "warn": "WARN", "fail": "FAIL"}
 _STATUS_COLOR: dict[Status, str] = {
     "pass": "\033[32m",  # green
@@ -1183,5 +1200,5 @@ def main(argv: list[str]) -> int:
 
     color = (not args.no_color) and sys.stdout.isatty()
     results = run_checks(cfg, host=args.host)
-    print(format_results(results, color=color))
+    _emit(format_results(results, color=color))
     return _exit_code(results)
