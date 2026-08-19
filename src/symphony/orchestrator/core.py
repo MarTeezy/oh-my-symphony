@@ -154,6 +154,7 @@ from .helpers import (
     _to_iso,
     _utc_iso_z,
 )
+from ..auto_pr import maybe_open_pull_request
 from .parsing import _parse_findings_rows, _parse_touched_files
 from .scheduler import (
     MAX_DEPENDENCY_EDGES,
@@ -4425,6 +4426,24 @@ class Orchestrator:
         # instead of a misleading "moved to X" Slack ping. Lenient by
         # design: dispatch_notification swallows network errors.
         _notify_state_transition(cfg, issue, target_state)
+        # Auto-PR is a post-write side effect on the same funnel. It never
+        # raises on a git/gh failure, but a defensive guard keeps an
+        # unexpected error from unwinding a completed transition.
+        try:
+            maybe_open_pull_request(
+                cfg,
+                issue,
+                target_state,
+                append_note=lambda i, heading, body: self._tracker_call_append_note(
+                    cfg, i, heading, body
+                ),
+            )
+        except Exception as exc:
+            log.warning(
+                "auto_pr_hook_failed",
+                identifier=issue.identifier,
+                error=str(exc),
+            )
 
     @staticmethod
     def _tracker_call_append_note(
