@@ -894,6 +894,29 @@ def check_trello_lists(cfg: ServiceConfig) -> CheckResult:
     return CheckResult(name, "pass", f"{len(available)} lists resolve")
 
 
+def check_auto_pr_conflict(cfg: ServiceConfig) -> CheckResult:
+    """`git.auto_pr` and `agent.auto_merge_on_done` are mutually exclusive.
+
+    Running both merges the branch locally and then opens a PR with an empty
+    diff, so this is a fail rather than a warning.
+    """
+    name = "git.auto_pr"
+    if not cfg.git.auto_pr.enabled:
+        return CheckResult(name, "pass", "disabled")
+    if cfg.agent.auto_merge_on_done:
+        return CheckResult(
+            name,
+            "fail",
+            "git.auto_pr.enabled requires agent.auto_merge_on_done: false "
+            "(a PR needs an unmerged branch)",
+        )
+    return CheckResult(
+        name,
+        "pass",
+        f"opens against {cfg.git.auto_pr.base} at {cfg.git.auto_pr.trigger_state}",
+    )
+
+
 def check_shell() -> CheckResult:
     """Hooks and backend subprocesses spawn via ``bash -lc``. On Windows we
     must avoid the WSL launcher (``C:\\Windows\\System32\\bash.exe``) — see
@@ -1090,6 +1113,7 @@ def run_checks(cfg: ServiceConfig, host: str = "127.0.0.1") -> list[CheckResult]
         check_agent_git_grant(cfg),
         check_tracker(cfg),
         check_trello_lists(cfg),
+        check_auto_pr_conflict(cfg),
         check_board_reachable_from_workspace(cfg),
         check_deep_preset_merge_contract(cfg),
         check_stage_contracts(cfg),
