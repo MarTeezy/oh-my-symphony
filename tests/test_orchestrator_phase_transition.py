@@ -1838,7 +1838,7 @@ def _install_side_effect_recorders(
     notified: list[tuple[str, str]] = []
     pr_targets: list[str] = []
 
-    def _fake_notify(cfg, issue, target_state):  # noqa: ANN001 - test stub
+    def _fake_notify(cfg, issue, target_state, pr_url=""):  # noqa: ANN001 - test stub
         notified.append((issue.state, target_state))
 
     def _fake_pr(cfg, issue, target_state, *, append_note):  # noqa: ANN001

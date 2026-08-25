@@ -31,6 +31,12 @@ class NotificationEvent:
     # Optional human-readable reason ("auto-triage", "budget exhausted", ...).
     # Surfaced via ``${reason}`` so authors can branch templates on it.
     reason: str = ""
+    # Ticket URL on the tracker (Trello card, Linear issue, ...). Empty for
+    # file boards. Surfaced via ``${url}``.
+    url: str = ""
+    # Pull-request URL when this transition opened one via the auto-PR hook
+    # (i.e. the trigger-state transition). Empty otherwise. ``${pr_url}``.
+    pr_url: str = ""
 
     def as_mapping(self) -> dict[str, str]:
         return {
@@ -40,6 +46,8 @@ class NotificationEvent:
             "next_state": self.next_state,
             "workflow": self.workflow,
             "reason": self.reason,
+            "url": self.url,
+            "pr_url": self.pr_url,
         }
 
 

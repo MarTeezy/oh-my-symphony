@@ -277,7 +277,7 @@ def _max_turns_exhausted_target_state(cfg: ServiceConfig) -> str:
 
 
 def _notify_state_transition(
-    cfg: ServiceConfig, issue: Issue, target_state: str
+    cfg: ServiceConfig, issue: Issue, target_state: str, pr_url: str = ""
 ) -> None:
     """Fire-and-forget Slack (or future channel) ping for one transition.
 
@@ -296,6 +296,8 @@ def _notify_state_transition(
             prev_state=issue.state,
             next_state=target_state,
             workflow=cfg.workflow_path.parent.name,
+            url=issue.url or "",
+            pr_url=pr_url or "",
         )
         dispatch_notification(cfg.notifications, event)
     except Exception as exc:

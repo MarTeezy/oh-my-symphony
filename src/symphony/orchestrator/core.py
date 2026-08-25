@@ -4462,16 +4462,14 @@ class Orchestrator:
         finally:
             client.close()
         self._record_stats_transition(issue.identifier, issue.state, target_state)
-        # Notifications fire after the tracker write succeeds. If the write
-        # raised, we never reach here — operators see the failure in logs
-        # instead of a misleading "moved to X" Slack ping. Lenient by
-        # design: dispatch_notification swallows network errors.
-        _notify_state_transition(cfg, issue, target_state)
-        # Auto-PR is a post-write side effect on the same funnel. It never
-        # raises on a git/gh failure, but a defensive guard keeps an
-        # unexpected error from unwinding a completed transition.
+        # Auto-PR is a post-write side effect on the same funnel, run BEFORE
+        # the notification so a trigger-state ping can carry the fresh PR
+        # URL. It never raises on a git/gh failure, but a defensive guard
+        # keeps an unexpected error from unwinding a completed transition —
+        # or from suppressing the notification below.
+        pr_url = ""
         try:
-            maybe_open_pull_request(
+            outcome = maybe_open_pull_request(
                 cfg,
                 issue,
                 target_state,
@@ -4479,12 +4477,19 @@ class Orchestrator:
                     cfg, i, heading, body
                 ),
             )
+            if outcome is not None:
+                pr_url = outcome.url or ""
         except Exception as exc:
             log.warning(
                 "auto_pr_hook_failed",
                 identifier=issue.identifier,
                 error=str(exc),
             )
+        # Notifications fire after the tracker write succeeds. If the write
+        # raised, we never reach here — operators see the failure in logs
+        # instead of a misleading "moved to X" Slack ping. Lenient by
+        # design: dispatch_notification swallows network errors.
+        _notify_state_transition(cfg, issue, target_state, pr_url=pr_url)
 
     async def _observed_transition_side_effects(
         self,
@@ -4511,11 +4516,9 @@ class Orchestrator:
         if not (cfg.notifications.has_any() or cfg.git.auto_pr.enabled):
             return
         try:
-            event_issue = replace(issue, state=prev_state) if prev_state else issue
-            await asyncio.to_thread(
-                _notify_state_transition, cfg, event_issue, target_state
-            )
-            await asyncio.to_thread(
+            # Auto-PR first so a trigger-state ping carries the fresh PR URL.
+            pr_url = ""
+            outcome = await asyncio.to_thread(
                 maybe_open_pull_request,
                 cfg,
                 issue,
@@ -4523,6 +4526,12 @@ class Orchestrator:
                 append_note=lambda i, heading, body: self._tracker_call_append_note(
                     cfg, i, heading, body
                 ),
+            )
+            if outcome is not None:
+                pr_url = outcome.url or ""
+            event_issue = replace(issue, state=prev_state) if prev_state else issue
+            await asyncio.to_thread(
+                _notify_state_transition, cfg, event_issue, target_state, pr_url
             )
         except Exception as exc:
             log.warning(

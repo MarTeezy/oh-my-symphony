@@ -44,7 +44,7 @@ def _run_transition(monkeypatch, *, write_ok: bool) -> None:
 
     monkeypatch.setattr(core_module, "build_tracker_client", lambda cfg: _FakeClient())
     monkeypatch.setattr(
-        core_module, "_notify_state_transition", lambda cfg, issue, target: None
+        core_module, "_notify_state_transition", lambda cfg, issue, target, pr_url="": None
     )
     orch = Orchestrator(WorkflowState(Path("/tmp/no.md")))
     monkeypatch.setattr(
@@ -112,3 +112,32 @@ def test_append_note_callback_reaches_the_tracker(monkeypatch) -> None:
     )
     _run_transition(monkeypatch, write_ok=True)
     assert notes == [("Pull request", "https://gh/pr/1")]
+
+
+def test_notification_carries_the_fresh_pr_url(monkeypatch) -> None:
+    """Auto-PR runs before the notification so a trigger-state ping can
+    link the PR it just opened."""
+    from symphony.auto_pr import AutoPrOutcome
+
+    seen: dict[str, Any] = {}
+
+    def fake_maybe(cfg, issue, target_state, *, append_note):
+        return AutoPrOutcome(opened=True, status="opened", url="https://gh/pr/7")
+
+    def fake_notify(cfg, issue, target, pr_url=""):
+        seen["pr_url"] = pr_url
+
+    monkeypatch.setattr(core_module, "maybe_open_pull_request", fake_maybe)
+    monkeypatch.setattr(core_module, "_notify_state_transition", fake_notify)
+    orch = Orchestrator(WorkflowState(Path("/tmp/no.md")))
+    monkeypatch.setattr(
+        core_module, "build_tracker_client",
+        lambda cfg: type("C", (), {"update_state": lambda self, i, t: None,
+                                   "close": lambda self: None})(),
+    )
+    monkeypatch.setattr(
+        Orchestrator, "_record_stats_transition",
+        lambda self, identifier, from_state, to_state: None,
+    )
+    orch._tracker_call_update_state(_Cfg(), _issue(), "Review")  # type: ignore[arg-type]
+    assert seen["pr_url"] == "https://gh/pr/7"
