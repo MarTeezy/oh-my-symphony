@@ -1191,12 +1191,17 @@ def _register_issue_routes(
         cfg = ctx.config()
         schedule = orchestrator.schedule_snapshot()
         if cfg.tracker.kind != "file":
+            # Request GROUPING needs the file board's request metadata, but
+            # the per-issue dispatch decisions in the schedule snapshot are
+            # tracker-agnostic and are the only way an operator can see WHY
+            # a remote-board ticket is not dispatching. Serve them raw.
             return web.json_response(
                 {
                     "available": False,
                     "reason": "unsupported_tracker",
                     "tracker_kind": cfg.tracker.kind,
                     "requests": [],
+                    "schedule": schedule,
                 },
                 headers={"Cache-Control": "no-store"},
             )

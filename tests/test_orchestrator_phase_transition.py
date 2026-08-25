@@ -1811,3 +1811,102 @@ def test_done_callback_ignores_task_already_in_exit_cleanup(
 
     assert o._running.get(issue.id) is entry
     assert exit_calls == []
+
+
+# ---------------------------------------------------------------------------
+# Observed-transition side effects (agent-driven moves on remote boards)
+# ---------------------------------------------------------------------------
+
+
+def _config_with_slack(cfg):  # noqa: ANN001 - ServiceConfig
+    """Enable the Slack channel so the observed-transition side-effect path
+    is not short-circuited by its nothing-configured guard."""
+    from symphony.notifications.config import NotificationsConfig, SlackConfig
+
+    return replace(
+        cfg,
+        notifications=NotificationsConfig(
+            slack=SlackConfig(webhook_url="https://hooks.example.invalid/x")
+        ),
+    )
+
+
+def _install_side_effect_recorders(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """Record `(prev, next)` notify edges and auto-PR target states."""
+    notified: list[tuple[str, str]] = []
+    pr_targets: list[str] = []
+
+    def _fake_notify(cfg, issue, target_state):  # noqa: ANN001 - test stub
+        notified.append((issue.state, target_state))
+
+    def _fake_pr(cfg, issue, target_state, *, append_note):  # noqa: ANN001
+        pr_targets.append(target_state)
+        return None
+
+    monkeypatch.setattr(core_mod, "_notify_state_transition", _fake_notify)
+    monkeypatch.setattr(core_mod, "maybe_open_pull_request", _fake_pr)
+    return notified, pr_targets
+
+
+def test_observed_forward_and_terminal_transitions_fire_side_effects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worker moved the ticket in the tracker itself (remote-board flow):
+    both the active->active advance and the final move to a terminal lane
+    must fire the notify + auto-PR funnel side effects the orchestrator's
+    own writes get, with the real `prev -> next` edge on the event."""
+    cfg = _config_with_slack(_make_config(max_turns=5))
+    issue = _make_issue(state="Todo")
+    o = _orch(tmp_path)
+    _seed_running_entry(o, issue, tmp_path)
+    _install_fake_backend(monkeypatch)
+    notified, pr_targets = _install_side_effect_recorders(monkeypatch)
+    _install_state_sequence(monkeypatch, ["In Progress", "Done"])
+
+    asyncio.run(o._run_agent_attempt(issue, attempt=None, cfg=cfg))
+
+    assert notified == [("Todo", "In Progress"), ("In Progress", "Done")]
+    assert pr_targets == ["In Progress", "Done"]
+
+
+def test_observed_rewind_does_not_fire_side_effects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A backward move (Verify -> In Progress review rewind) is pipeline,
+    not a milestone: no Slack ping, no auto-PR attempt. Forward edges on
+    either side of the rewind still fire."""
+    cfg = _config_with_slack(_make_config(max_turns=6))
+    issue = _make_issue(state="Todo")
+    o = _orch(tmp_path)
+    _seed_running_entry(o, issue, tmp_path)
+    _install_fake_backend(monkeypatch)
+    notified, pr_targets = _install_side_effect_recorders(monkeypatch)
+    _install_state_sequence(monkeypatch, ["Verify", "In Progress", "Done"])
+
+    asyncio.run(o._run_agent_attempt(issue, attempt=None, cfg=cfg))
+
+    assert notified == [("Todo", "Verify"), ("In Progress", "Done")]
+    assert pr_targets == ["Verify", "Done"]
+
+
+def test_observed_side_effect_failure_does_not_break_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Slack/gh failures on an observed transition are logged, never raised
+    into the worker loop (same contract as the write funnel)."""
+    cfg = _config_with_slack(_make_config(max_turns=5))
+    issue = _make_issue(state="Todo")
+    o = _orch(tmp_path)
+    _seed_running_entry(o, issue, tmp_path)
+    _install_fake_backend(monkeypatch)
+
+    def _boom(*args, **kwargs):  # noqa: ANN001 - test stub
+        raise RuntimeError("webhook exploded")
+
+    monkeypatch.setattr(core_mod, "_notify_state_transition", _boom)
+    monkeypatch.setattr(core_mod, "maybe_open_pull_request", _boom)
+    _install_state_sequence(monkeypatch, ["In Progress", "Done"])
+
+    asyncio.run(o._run_agent_attempt(issue, attempt=None, cfg=cfg))  # must not raise

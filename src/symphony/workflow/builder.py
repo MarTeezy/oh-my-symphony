@@ -1012,19 +1012,40 @@ def _validated_stage_kinds(
     return out
 
 
+# Last-logged (mode, lanes) signature for `_log_stage_contracts_decision`.
+# The workflow is re-built on every orchestrator poll tick; without this
+# memo the same disabled-decision line lands in the log every ~30s for the
+# lifetime of the service. Log on first sight and again only when the
+# decision actually changes (lanes edited, mode flipped).
+_stage_contracts_logged_signature: tuple[str, tuple[str, ...]] | None = None
+
+
+def _reset_stage_contracts_log_memo() -> None:
+    """Test hook: make the next `_log_stage_contracts_decision` log again."""
+    global _stage_contracts_logged_signature
+    _stage_contracts_logged_signature = None
+
+
 def _log_stage_contracts_decision(agent: AgentConfig, tracker: TrackerConfig) -> None:
     """Say out loud when the mechanical evidence floor is NOT running.
 
     F-06: renaming one default lane (`Document` → `Docs`) silently switched
     the whole stage-contract validator off. It is a legitimate outcome of a
     customized board, but it must never be invisible — this is the product's
-    evidence floor.
+    evidence floor. Logged once per decision, not once per config rebuild.
     """
     from ..orchestrator.contracts import board_uses_default_contracts
 
+    global _stage_contracts_logged_signature
     mode = (agent.stage_contracts or "auto").strip().lower()
     if agent.stage_contracts_enabled(tracker.active_states):
+        # Contracts running again — a later disable is news and must re-log.
+        _stage_contracts_logged_signature = None
         return
+    signature = (mode, tuple(tracker.active_states))
+    if signature == _stage_contracts_logged_signature:
+        return
+    _stage_contracts_logged_signature = signature
     if mode == "off":
         get_logger().info(
             "stage_contracts_disabled",

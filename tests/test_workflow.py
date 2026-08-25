@@ -1874,7 +1874,9 @@ def test_stage_contracts_auto_disable_is_logged_once_per_load(tmp_path):
     import io
 
     from symphony.logging import get_logger
+    from symphony.workflow.builder import _reset_stage_contracts_log_memo
 
+    _reset_stage_contracts_log_memo()
     path = _contracts_cfg(tmp_path, lanes="Todo, In Progress, Verify, Docs")
     buf = io.StringIO()
     logger = get_logger()
@@ -1887,6 +1889,40 @@ def test_stage_contracts_auto_disable_is_logged_once_per_load(tmp_path):
     output = buf.getvalue()
     assert "stage_contracts_disabled" in output
     assert "Docs" in output
+
+
+def test_stage_contracts_disable_log_dedupes_across_rebuilds(tmp_path):
+    """The workflow is rebuilt every poll tick; an unchanged disabled
+    decision must log once, not once per tick. A changed decision (different
+    lanes) logs again."""
+    import io
+
+    from symphony.logging import get_logger
+    from symphony.workflow.builder import _reset_stage_contracts_log_memo
+
+    _reset_stage_contracts_log_memo()
+    logger = get_logger()
+
+    path = _contracts_cfg(tmp_path / "a", lanes="Todo, In Progress, Verify, Docs")
+    buf = io.StringIO()
+    logger.add_stream(buf)
+    try:
+        build_service_config(load_workflow(path))
+        build_service_config(load_workflow(path))
+        build_service_config(load_workflow(path))
+    finally:
+        logger._streams.remove(buf)
+    assert buf.getvalue().count("stage_contracts_disabled") == 1
+
+    # A different disabled signature is a new decision — it logs again.
+    changed = _contracts_cfg(tmp_path / "b", lanes="Todo, In Progress, Docs")
+    buf2 = io.StringIO()
+    logger.add_stream(buf2)
+    try:
+        build_service_config(load_workflow(changed))
+    finally:
+        logger._streams.remove(buf2)
+    assert buf2.getvalue().count("stage_contracts_disabled") == 1
 
 
 def test_stage_contracts_enabled_board_logs_nothing(tmp_path):

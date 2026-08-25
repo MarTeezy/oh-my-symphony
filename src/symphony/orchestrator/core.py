@@ -3976,6 +3976,24 @@ class Orchestrator:
                         error=str(exc),
                     )
 
+        # A candidate that is fetched but not dispatched used to vanish
+        # silently — the decision rows lived only in the (file-board-only)
+        # schedule snapshot. Log the non-dispatched decisions whenever they
+        # change so a stuck ticket is diagnosable from the log alone.
+        skip_decisions = [
+            {
+                "identifier": e.get("identifier"),
+                "code": e.get("code"),
+                "reason": e.get("reason"),
+            }
+            for e in schedule_entries
+            if e.get("code") != "dispatched"
+        ]
+        if skip_decisions != getattr(self, "_last_skip_decisions", None):
+            self._last_skip_decisions = skip_decisions
+            if skip_decisions:
+                log.info("dispatch_skips", skipped=skip_decisions)
+
         self._schedule_snapshot = {
             "schema_version": 1,
             "available": (
@@ -4465,6 +4483,53 @@ class Orchestrator:
             log.warning(
                 "auto_pr_hook_failed",
                 identifier=issue.identifier,
+                error=str(exc),
+            )
+
+    async def _observed_transition_side_effects(
+        self,
+        cfg: ServiceConfig,
+        issue: Issue,
+        prev_state: str,
+        target_state: str,
+    ) -> None:
+        """Mirror `_tracker_call_update_state`'s side effects for a transition
+        the orchestrator only OBSERVED — i.e. the worker (or a human) moved
+        the ticket in the tracker itself, which is the normal flow on remote
+        boards (Trello/Linear/Jira) where the agent moves the card. Without
+        this mirror, agent-driven transitions never fired the Slack ping or
+        the auto-PR hook; only orchestrator-written transitions did.
+
+        `issue` already carries the NEW state; `prev_state` is the raw-cased
+        lane the turn started in, so the notification event reports the real
+        edge instead of `new -> new`.
+        """
+        if normalize_state(prev_state) == normalize_state(target_state):
+            return
+        # Nothing is configured to fire — skip the thread hops entirely so
+        # worker exit latency is unchanged for boards without Slack/auto-PR.
+        if not (cfg.notifications.has_any() or cfg.git.auto_pr.enabled):
+            return
+        try:
+            event_issue = replace(issue, state=prev_state) if prev_state else issue
+            await asyncio.to_thread(
+                _notify_state_transition, cfg, event_issue, target_state
+            )
+            await asyncio.to_thread(
+                maybe_open_pull_request,
+                cfg,
+                issue,
+                target_state,
+                append_note=lambda i, heading, body: self._tracker_call_append_note(
+                    cfg, i, heading, body
+                ),
+            )
+        except Exception as exc:
+            log.warning(
+                "observed_transition_side_effects_failed",
+                issue_id=issue.id,
+                identifier=issue.identifier,
+                to_state=target_state,
                 error=str(exc),
             )
 
@@ -7109,6 +7174,20 @@ class Orchestrator:
                             self._record_stats_transition(
                                 issue.identifier, prev_phase_state, current_state
                             )
+                            # Agent-written forward transitions get the same
+                            # side effects (Slack ping, auto-PR) as
+                            # orchestrator-written ones. Contract-failure
+                            # rewinds already notified via the
+                            # `_tracker_call_update_state` write-back above,
+                            # so `is_rewind` skips here to avoid a
+                            # `prev -> prev` noise ping.
+                            if not is_rewind:
+                                await self._observed_transition_side_effects(
+                                    cfg,
+                                    issue,
+                                    prev_phase_state_raw or prev_phase_state,
+                                    issue.state or current_state,
+                                )
                         except Exception as exc:
                             outcome = "phase_transition_error"
                             error = str(exc)
@@ -7463,6 +7542,17 @@ class Orchestrator:
                             )
                         break
                     if state not in active:
+                        # The worker (or a human) moved the ticket to a
+                        # terminal lane in the tracker; mirror the funnel
+                        # side effects before the worker exits so a Done /
+                        # Human Review move still pings Slack (and fires
+                        # auto-PR when the terminal lane is the trigger).
+                        await self._observed_transition_side_effects(
+                            cfg,
+                            issue,
+                            prev_phase_state_raw or prev_phase_state,
+                            issue.state or state,
+                        )
                         break
                     state_turn_count = _update_state_turn_counter(debug, state)
                     max_state_turns = self._max_state_turns_for_state(cfg, state)
